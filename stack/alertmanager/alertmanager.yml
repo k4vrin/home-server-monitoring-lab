@@ -1,0 +1,43 @@
+# Every URL is a secret file (url_file), so this file can live in git.
+# See stack/secrets/README.md for the files to create on the server.
+route:
+  receiver: ntfy-p3                  # default, if nothing below matches
+  group_by: [alertname, project]
+  group_wait: 30s                    # wait a bit, to send related alerts in one push
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [alertname="Watchdog"]
+      receiver: healthchecks-watchdog
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m            # ping healthchecks.io about every minute
+    - matchers: [severity="p1"]
+      receiver: ntfy-p1
+      repeat_interval: 1h
+    - matchers: [severity="p2"]
+      receiver: ntfy-p2
+
+inhibit_rules:
+  # If something is down (p1), do not also send the p2/p3 alerts of the same project.
+  - source_matchers: [severity="p1"]
+    target_matchers: [severity=~"p2|p3"]
+    equal: [project]
+
+receivers:
+  - name: ntfy-p1
+    webhook_configs:
+      - url_file: /etc/alertmanager-secrets/ntfy-p1.url
+        send_resolved: true
+  - name: ntfy-p2
+    webhook_configs:
+      - url_file: /etc/alertmanager-secrets/ntfy-p2.url
+        send_resolved: true
+  - name: ntfy-p3
+    webhook_configs:
+      - url_file: /etc/alertmanager-secrets/ntfy-p3.url
+        send_resolved: false
+  - name: healthchecks-watchdog
+    webhook_configs:
+      - url_file: /etc/alertmanager-secrets/watchdog.url
+        send_resolved: false

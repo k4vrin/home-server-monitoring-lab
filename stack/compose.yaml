@@ -1,0 +1,200 @@
+# Monitoring stack for one small server.
+# Images come only from scripts/pull-images.sh (pinned by digest), so pull_policy is "never".
+name: monitoring
+
+networks:
+  monitoring:
+    internal: true      # no route to the internet
+  egress: {}            # only for containers that must reach the internet (probes, alerts)
+
+volumes:
+  prometheus_data: {}
+  alertmanager_data: {}
+  grafana_data: {}
+  loki_data: {}
+  alloy_data: {}
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+
+services:
+  prometheus:
+    <<: *hardening
+    image: quay.io/prometheus/prometheus:v3.16.0
+    pull_policy: never
+    container_name: mon-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=20GB
+      - --web.enable-lifecycle
+    volumes:
+      # Mount the folder, not a single file. Editors and Ansible write a new file (new inode),
+      # and a single-file bind mount keeps showing the old one.
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    networks: [monitoring]
+    mem_limit: 1g
+    cpus: 1
+    read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  node-exporter:
+    <<: *hardening
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    pull_policy: never
+    container_name: mon-node-exporter
+    command: [--path.rootfs=/host]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks: [monitoring]
+    mem_limit: 128m
+    cpus: 0.5
+    read_only: true
+
+  cadvisor:
+    restart: unless-stopped
+    image: ghcr.io/google/cadvisor:v0.61.1
+    pull_policy: never
+    container_name: mon-cadvisor
+    privileged: true                # reads the cgroup of every container
+    devices: [/dev/kmsg]            # OOM-kill events
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      # "disk,diskIO" stops the per-container disk-usage scan. That scan reads every file
+      # and fills the kernel dentry/inode cache, which is charged to cAdvisor's cgroup.
+      - --disable_metrics=disk,diskIO,percpu,sched,tcp,udp,advtcp,hugetlb,referenced_memory,cpu_topology,resctrl,memory_numa,perf_event,process
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks: [monitoring]
+    mem_limit: 256m
+    cpus: 0.5
+
+  blackbox:
+    <<: *hardening
+    image: quay.io/prometheus/blackbox-exporter:v0.29.1
+    pull_policy: never
+    container_name: mon-blackbox
+    command: [--config.file=/etc/blackbox/blackbox.yml]
+    volumes:
+      - ./blackbox:/etc/blackbox:ro
+    networks: [monitoring, egress]
+    mem_limit: 64m
+    cpus: 0.25
+    read_only: true
+
+  alertmanager:
+    <<: *hardening
+    image: quay.io/prometheus/alertmanager:v0.35.1
+    pull_policy: never
+    container_name: mon-alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=     # one instance: no cluster port
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - ./secrets/alertmanager:/etc/alertmanager-secrets:ro
+      - alertmanager_data:/alertmanager
+    networks: [monitoring, egress]
+    mem_limit: 128m
+    cpus: 0.5
+    read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:13.3.2
+    pull_policy: never
+    container_name: mon-grafana
+    group_add: ["472"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/grafana-secrets/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Go does not know the cgroup limit. Without this, the GC lets the heap grow to ~2x live data.
+      GOMEMLIMIT: 300MiB
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana-dashboards:ro
+      - ./secrets/grafana:/run/grafana-secrets:ro
+      - grafana_data:/var/lib/grafana
+    networks: [monitoring, egress]
+    ports: ["127.0.0.1:3000:3000"]  # local only; put a reverse proxy with TLS in front of it
+    mem_limit: 640m
+    cpus: 1
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  loki:
+    <<: *hardening
+    image: grafana/loki:3.7.11
+    pull_policy: never
+    container_name: mon-loki
+    command: [-config.file=/etc/loki/loki.yml]
+    volumes:
+      - ./loki:/etc/loki:ro
+      - loki_data:/loki
+    networks: [monitoring]
+    mem_limit: 512m
+    cpus: 1
+
+  alloy:
+    <<: *hardening
+    image: grafana/alloy:v1.22.0
+    pull_policy: never
+    container_name: mon-alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    networks: [monitoring]
+    mem_limit: 320m
+    cpus: 0.5
+
+  # Optional: one exporter per PostgreSQL database. The DSN is a secret file, never in git.
+  # postgres-exporter:
+  #   <<: *hardening
+  #   image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+  #   pull_policy: never
+  #   container_name: mon-postgres-app
+  #   environment:
+  #     DATA_SOURCE_NAME_FILE: /run/secrets-pg/dsn
+  #   volumes:
+  #     - ./secrets/postgres-app:/run/secrets-pg:ro
+  #   networks: [monitoring, app_db_network]
+  #   mem_limit: 64m
+  #   read_only: true

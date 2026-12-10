@@ -1,0 +1,31 @@
+name: validate
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  configs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check every config with its own tool
+        run: ./scripts/check-configs.sh
+      - name: Promtool unit tests for the alert rules
+        run: docker run --rm -v "$PWD/stack/prometheus:/p:ro" --entrypoint promtool quay.io/prometheus/prometheus:v3.16.0 test rules /p/tests/alerts.test.yml
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install ansible-core
+      - run: ansible-galaxy collection install -r ansible/requirements.yml
+      - name: Syntax check
+        working-directory: ansible
+        run: |
+          cp inventory/hosts.example.yml inventory/hosts.yml
+          ansible-playbook playbooks/monitoring.yml --syntax-check
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck heartbeats/hc-ping scripts/*.sh

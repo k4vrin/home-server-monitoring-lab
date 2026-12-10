@@ -1,0 +1,127 @@
+---
+# Deploy the monitoring stack. Idempotent: a second run with no changes reports changed=0.
+#
+#   ansible-playbook playbooks/monitoring.yml --syntax-check
+#   ansible-playbook playbooks/monitoring.yml --check --diff
+#   ansible-playbook playbooks/monitoring.yml
+#
+# Images must already be on the server (scripts/pull-images.sh). Secrets are written by hand.
+- name: Deploy the monitoring stack
+  hosts: monitoring_servers
+  become: true
+  vars:
+    mon_dir: /opt/monitoring
+    src_dir: "{{ playbook_dir }}/../../stack"
+    # Images used only to check configs. Never pulled here: pull-images.sh did that.
+    img_prometheus: quay.io/prometheus/prometheus:v3.16.0
+    img_alertmanager: quay.io/prometheus/alertmanager:v0.35.1
+    img_blackbox: quay.io/prometheus/blackbox-exporter:v0.29.1
+    img_loki: grafana/loki:3.7.11
+    img_alloy: grafana/alloy:v1.22.0
+    # "docker run" prefix for the checks: no network, root (to read Ansible's temp file).
+    check: "docker run --rm --network none --user 0 --pull never"
+
+    # To add a component, add lines to these lists. The tasks never change.
+    mon_dirs:
+      - { path: "", mode: "0750" }
+      - { path: prometheus, mode: "0755" }
+      - { path: prometheus/rules, mode: "0755" }
+      - { path: alertmanager, mode: "0755" }
+      - { path: blackbox, mode: "0755" }
+      - { path: grafana, mode: "0755" }
+      - { path: grafana/provisioning, mode: "0755" }
+      - { path: grafana/provisioning/datasources, mode: "0755" }
+      - { path: grafana/provisioning/dashboards, mode: "0755" }
+      - { path: grafana/dashboards, mode: "0755" }
+      - { path: loki, mode: "0755" }
+      - { path: alloy, mode: "0755" }
+      - { path: secrets, mode: "0700" }
+
+    secret_dirs:
+      - { path: secrets/alertmanager, gid: 65534 }   # Alertmanager runs as nobody
+      - { path: secrets/grafana, gid: 472 }          # Grafana runs as 472
+
+    mon_files:
+      - src: compose.yaml
+        validate: "docker compose -f %s config -q"
+      - src: prometheus/prometheus.yml
+        validate: "{{ check }} -v %s:/check.yml:ro --entrypoint promtool {{ img_prometheus }} check config --syntax-only /check.yml"
+      - src: prometheus/rules/alerts.yml
+        validate: "{{ check }} -v %s:/check.yml:ro --entrypoint promtool {{ img_prometheus }} check rules /check.yml"
+      - src: alertmanager/alertmanager.yml
+        validate: >-
+          {{ check }} -v %s:/check.yml:ro -v {{ mon_dir }}/secrets/alertmanager:/etc/alertmanager-secrets:ro
+          --entrypoint amtool {{ img_alertmanager }} check-config /check.yml
+      - src: blackbox/blackbox.yml
+        validate: "{{ check }} -v %s:/check.yml:ro --entrypoint blackbox_exporter {{ img_blackbox }} --config.check --config.file=/check.yml"
+      - src: grafana/provisioning/datasources/datasources.yml
+      - src: grafana/provisioning/dashboards/dashboards.yml
+      - src: grafana/dashboards/overview.json
+      - src: loki/loki.yml
+        validate: "{{ check }} -v %s:/check.yml:ro {{ img_loki }} -config.file=/check.yml -verify-config"
+      - src: alloy/config.alloy
+        validate: "{{ check }} -v %s:/check.alloy:ro {{ img_alloy }} fmt /check.alloy"
+
+  tasks:
+    - name: Create the folders
+      ansible.builtin.file:
+        path: "{{ mon_dir }}/{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop: "{{ mon_dirs }}"
+
+    - name: Create the secret folders (the values are written by hand, never by Ansible)
+      ansible.builtin.file:
+        path: "{{ mon_dir }}/{{ item.path }}"
+        state: directory
+        owner: root
+        group: "{{ item.gid }}"
+        mode: "0750"
+      loop: "{{ secret_dirs }}"
+
+    - name: Copy the config files, each checked before it replaces the old one
+      ansible.builtin.copy:
+        src: "{{ src_dir }}/{{ item.src }}"
+        dest: "{{ mon_dir }}/{{ item.src }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "{{ item.validate | default(omit) }}"
+      loop: "{{ mon_files }}"
+      loop_control:
+        label: "{{ item.src }}"
+      register: copied
+
+    - name: Start or update the stack (recreates only changed containers)
+      community.docker.docker_compose_v2:
+        project_src: "{{ mon_dir }}"
+        state: present
+        pull: never
+
+    - name: Reload or restart only a service whose config changed
+      ansible.builtin.command: "docker {{ item.action }} {{ item.container }}"
+      loop:
+        - { dir: prometheus/, container: mon-prometheus, action: "kill --signal HUP" }
+        - { dir: blackbox/, container: mon-blackbox, action: "kill --signal HUP" }
+        - { dir: alertmanager/, container: mon-alertmanager, action: "kill --signal HUP" }
+        - { dir: grafana/, container: mon-grafana, action: restart }
+        - { dir: loki/, container: mon-loki, action: restart }
+        - { dir: alloy/, container: mon-alloy, action: restart }
+      loop_control:
+        label: "{{ item.container }}"
+      # Changed files -> their paths -> any path under this service's folder?
+      # If an earlier run failed after a copy but before this task, the new file is on disk
+      # but not loaded. Then run once with: -e reload_all=true
+      when: >-
+        (reload_all | default(false) | bool) or
+        (copied.results | selectattr('changed') | map(attribute='item.src')
+        | select('match', item.dir) | list | length > 0)
+      changed_when: true
+
+    - name: Check that every container of the stack runs
+      ansible.builtin.command: docker ps --filter name=mon- --filter status=running -q
+      register: running
+      changed_when: false
+      failed_when: running.stdout_lines | length < 8

@@ -1,0 +1,52 @@
+#!/bin/bash
+# Ping a healthchecks.io check from systemd, without changing the job's own script.
+#
+# In a unit drop-in (see systemd/example-backup.service.d/60-healthchecks.conf):
+#   ExecStartPre=-/usr/local/libexec/hc-ping <check> start
+#   ExecStopPost=-/usr/local/libexec/hc-ping <check> exit
+#
+# <check> names the URL file /etc/healthchecks/<check>.url (root, 0600), one line:
+# https://hc-ping.com/<uuid>. No file = do nothing, so the unit works before setup too.
+# But a typo in the name is silent too: fire every check once on purpose.
+#
+# In ExecStopPost systemd sets SERVICE_RESULT ("success", "exit-code", "timeout",
+# "signal", ...), EXIT_CODE and EXIT_STATUS (see systemd.exec(5)).
+set -uo pipefail
+
+check="${1:?check name}"
+mode="${2:?start or exit}"
+url_file="/etc/healthchecks/${check}.url"
+[ -r "$url_file" ] || exit 0
+url="$(head -n1 "$url_file")"
+[ -n "$url" ] || exit 0
+
+ping() {  # $1: suffix ("/start", "", "/fail"), $2: optional body
+  curl -fsS -m 10 --retry 3 -o /dev/null ${2:+--data-raw "$2"} "${url}$1" \
+    || echo "hc-ping: ping to ${check} failed" >&2
+}
+
+# The last log lines of this run only (systemd sets INVOCATION_ID).
+run_log() {
+  journalctl _SYSTEMD_INVOCATION_ID="${INVOCATION_ID:-none}" -n 40 --no-pager -o cat 2>/dev/null | tail -c 20000
+}
+
+case "$mode" in
+  start)
+    ping "/start"
+    ;;
+  exit)
+    # SERVICE_RESULT also catches a job that was killed or timed out,
+    # not only a non-zero exit code.
+    if [ "${SERVICE_RESULT:-}" = "success" ]; then
+      ping "" "$(run_log)"
+    else
+      ping "/fail" "result=${SERVICE_RESULT:-unknown} code=${EXIT_CODE:-} status=${EXIT_STATUS:-}
+$(run_log)"
+    fi
+    ;;
+  *)
+    echo "hc-ping: mode must be start or exit" >&2
+    exit 2
+    ;;
+esac
+exit 0

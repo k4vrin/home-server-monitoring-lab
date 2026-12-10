@@ -1,0 +1,6 @@
+# Copy to hosts.yml (git-ignored) and set your SSH host alias.
+monitoring_servers:
+  hosts:
+    home-server:
+      ansible_host: home-server     # an alias from ~/.ssh/config
+      ansible_user: deploy

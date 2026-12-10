@@ -1,0 +1,7 @@
+ansible/inventory/hosts.yml
+stack/secrets/**
+!stack/secrets/README.md
+!stack/secrets/**/
+!stack/secrets/**/*.example
+*.retry
+.DS_Store

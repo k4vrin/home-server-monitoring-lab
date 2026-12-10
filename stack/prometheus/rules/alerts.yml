@@ -1,0 +1,54 @@
+# Severity -> ntfy priority: p1 = 5 (now), p2 = 4 (today), p3 = 3 (info).
+groups:
+  - name: meta
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: "Always firing. Alertmanager sends it to healthchecks.io every minute. If the pings stop, healthchecks.io alerts from outside the server."
+
+  - name: p1
+    rules:
+      - alert: TargetDown
+        expr: up{env="prod"} == 0
+        for: 3m
+        labels: { severity: p1 }
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) does not answer its scrape"
+
+      - alert: SiteDown
+        expr: probe_success == 0
+        for: 3m
+        labels: { severity: p1 }
+        annotations:
+          summary: "{{ $labels.instance }} fails its HTTP/TLS check"
+
+      - alert: DiskAlmostFull
+        expr: 1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} > 0.90
+        for: 10m
+        labels: { severity: p1 }
+        annotations:
+          summary: "The root file system is {{ $value | humanizePercentage }} full"
+
+  - name: p2
+    rules:
+      - alert: CertExpiresSoon
+        expr: probe_ssl_earliest_cert_expiry - time() < 14 * 86400
+        for: 1h
+        labels: { severity: p2 }
+        annotations:
+          summary: "The TLS certificate of {{ $labels.instance }} expires in {{ $value | humanizeDuration }}"
+
+      - alert: MemoryHigh
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.90
+        for: 10m
+        labels: { severity: p2 }
+        annotations:
+          summary: "Host memory is {{ $value | humanizePercentage }} used"
+
+      - alert: ContainerRestarting
+        expr: changes(container_start_time_seconds{name!=""}[15m]) > 3
+        labels: { severity: p2 }
+        annotations:
+          summary: "{{ $labels.name }} started {{ $value }} times in 15 min"

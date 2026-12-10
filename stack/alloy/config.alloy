@@ -1,0 +1,44 @@
+// 1. Find the running containers through the Docker API.
+discovery.docker "all" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "30s"
+}
+
+// 2. Keep only the containers you care about, and set the labels.
+discovery.relabel "prod" {
+  targets = discovery.docker.all.targets
+
+  // Docker names start with "/". Change the regex to match your own containers.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(app-prod-.+|reverse-proxy|mon-.+)"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.+)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    target_label = "env"
+    replacement  = "prod"
+  }
+}
+
+// 3. Read their logs and send them on.
+loki.source.docker "prod" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.prod.output
+  forward_to = [loki.write.local.receiver]
+}
+
+// 4. Push to Loki over the internal monitoring network.
+loki.write "local" {
+  endpoint {
+    url = "http://mon-loki:3100/loki/api/v1/push"
+  }
+}

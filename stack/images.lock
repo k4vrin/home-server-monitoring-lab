@@ -1,0 +1,14 @@
+# final-image                                         source-ref                                            digest
+# Pull by digest: the registry (or a mirror) must serve exactly these bytes, or the pull fails.
+# If Docker Hub is blocked where your server is, change the source-ref of the grafana/* rows
+# to a Docker Hub mirror (for example <mirror-host>/grafana/grafana:13.3.2). Keep the digest.
+# Digests read on 2026-11-30. Docker Hub and ghcr.io rows checked again on 2026-12-10.
+quay.io/prometheus/prometheus:v3.16.0                 quay.io/prometheus/prometheus:v3.16.0                 sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
+quay.io/prometheus/alertmanager:v0.35.1               quay.io/prometheus/alertmanager:v0.35.1               sha256:03d4e362b9948eee910802ddac55f9175b320862a2de1fdef5206c3213875a09
+quay.io/prometheus/node-exporter:v1.13.1              quay.io/prometheus/node-exporter:v1.13.1              sha256:011e2d12c5bff759b90804bda642664775d7b4b127bf5148539bb82d3f590bb7
+quay.io/prometheus/blackbox-exporter:v0.29.1          quay.io/prometheus/blackbox-exporter:v0.29.1          sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+quay.io/prometheuscommunity/postgres-exporter:v0.21.1 quay.io/prometheuscommunity/postgres-exporter:v0.21.1 sha256:a88794758ad461c75f3825b51cde4bde730bdff04b3b24d00efe14217e41f615
+ghcr.io/google/cadvisor:v0.61.1                       ghcr.io/google/cadvisor:v0.61.1                       sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
+grafana/grafana:13.3.2                                docker.io/grafana/grafana:13.3.2                      sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+grafana/loki:3.7.11                                   docker.io/grafana/loki:3.7.11                         sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+grafana/alloy:v1.22.0                                 docker.io/grafana/alloy:v1.22.0                       sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189

@@ -1,0 +1,45 @@
+# promtool test rules stack/prometheus/tests/alerts.test.yml
+rule_files:
+  - ../rules/alerts.yml
+evaluation_interval: 30s
+tests:
+  - name: A site that fails for 3 minutes fires SiteDown
+    interval: 30s
+    input_series:
+      - series: 'probe_success{instance="https://example.com/", project="example", env="prod"}'
+        values: '1 1 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SiteDown
+        exp_alerts: []
+      - eval_time: 4m30s
+        alertname: SiteDown
+        exp_alerts:
+          - exp_labels: { severity: p1, instance: "https://example.com/", project: example, env: prod }
+            exp_annotations:
+              summary: "https://example.com/ fails its HTTP/TLS check"
+  - name: The Watchdog always fires
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: "Always firing. Alertmanager sends it to healthchecks.io every minute. If the pings stop, healthchecks.io alerts from outside the server."
+  - name: The disk alert waits 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{mountpoint="/"}'
+        values: '5x20'
+      - series: 'node_filesystem_size_bytes{mountpoint="/"}'
+        values: '100x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DiskAlmostFull
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DiskAlmostFull
+        exp_alerts:
+          - exp_labels: { severity: p1, mountpoint: "/" }
+            exp_annotations:
+              summary: "The root file system is 95% full"
